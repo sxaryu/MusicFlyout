@@ -52,6 +52,8 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        bool isSilent = AutostartService.IsSilentArg(e.Args);
+
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
         {
             LogError($"AppDomain UnhandledException: {args.ExceptionObject}");
@@ -60,7 +62,7 @@ public partial class App : Application
         _instanceMutex = new Mutex(true, MutexName, out bool createdNew);
         if (!createdNew)
         {
-            if (TrySignalExistingInstance())
+            if (TrySignalExistingInstance(showWindow: !isSilent))
             {
                 Shutdown();
                 return;
@@ -173,14 +175,14 @@ public partial class App : Application
 
             SetupTrayIcon();
             _inputHook.Install();
-            OsdSuppressor.HideIfEnabled(_settings.SuppressWindowsOsd);
+            _ = Task.Run(() => OsdSuppressor.HideIfEnabled(_settings.SuppressWindowsOsd));
 
             if (_settings.IsPinned)
             {
                 _flyoutWindow.ShowFlyout();
             }
 
-            if (!_settings.StartMinimized)
+            if (!_settings.StartMinimized && !isSilent)
             {
                 ShowMainWindow();
             }
@@ -188,19 +190,22 @@ public partial class App : Application
         catch (Exception ex)
         {
             LogError($"OnStartup exception: {ex}");
-            MessageBox.Show($"Ошибка запуска:\n{ex.Message}", "MusicFlyout", MessageBoxButton.OK, MessageBoxImage.Error);
+            if (!isSilent)
+            {
+                MessageBox.Show($"Ошибка запуска:\n{ex.Message}", "MusicFlyout", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
             Shutdown();
         }
     }
 
-    private static bool TrySignalExistingInstance()
+    private static bool TrySignalExistingInstance(bool showWindow)
     {
         try
         {
             using var client = new NamedPipeClientStream(".", PipeName, PipeDirection.Out);
             client.Connect(500);
             using var writer = new StreamWriter(client);
-            writer.WriteLine("SHOW");
+            writer.WriteLine(showWindow ? "SHOW" : "PING");
             writer.Flush();
             return true;
         }

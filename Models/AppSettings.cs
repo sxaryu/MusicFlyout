@@ -33,6 +33,7 @@ public sealed class AppSettings
     public bool ShowOnVolumeChange { get; set; } = true;
     public bool ShowLockPopups { get; set; } = true;
     public bool StartMinimized { get; set; } = false;
+    public bool AutostartSilent { get; set; } = true;
     public bool SuppressWindowsOsd { get; set; } = true;
     public bool UseCoverAccentColor { get; set; } = true;
 

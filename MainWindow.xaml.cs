@@ -61,12 +61,14 @@ public partial class MainWindow : FluentWindow
             if (IsVisible)
             {
                 LoadSettingsToUi();
+                RefreshVolumeUi();
                 _timelineTimer.Start();
             }
             else
             {
                 _timelineTimer.Stop();
             }
+            UpdateKeyLoggingState();
         };
 
         SourceInitialized += MainWindow_SourceInitialized;
@@ -137,7 +139,14 @@ public partial class MainWindow : FluentWindow
         ShowOnVolumeToggle.IsChecked = _settings.ShowOnVolumeChange;
         ShowLockPopupsToggle.IsChecked = _settings.ShowLockPopups;
         StartMinimizedToggle.IsChecked = _settings.StartMinimized;
-        AutostartToggle.IsChecked = AutostartService.IsEnabled();
+        bool autostartEnabled = AutostartService.IsEnabled();
+        AutostartToggle.IsChecked = autostartEnabled;
+        if (autostartEnabled)
+        {
+            _settings.AutostartSilent = AutostartService.IsSilentEnabled();
+        }
+        AutostartSilentToggle.IsChecked = _settings.AutostartSilent;
+        AutostartSilentToggle.IsEnabled = autostartEnabled;
         SuppressOsdToggle.IsChecked = _settings.SuppressWindowsOsd;
         CoverAccentToggle.IsChecked = _settings.UseCoverAccentColor;
         PinFlyoutToggle.IsChecked = _settings.IsPinned;
@@ -297,6 +306,12 @@ public partial class MainWindow : FluentWindow
         NavOverviewBtn.Appearance = index == 0 ? ControlAppearance.Primary : ControlAppearance.Transparent;
         NavFlyoutBtn.Appearance = index == 1 ? ControlAppearance.Primary : ControlAppearance.Transparent;
         NavKeysBtn.Appearance = index == 2 ? ControlAppearance.Primary : ControlAppearance.Transparent;
+        UpdateKeyLoggingState();
+    }
+
+    private void UpdateKeyLoggingState()
+    {
+        _inputHook.EnableKeyLogging = IsVisible && KeysPanel.Visibility == Visibility.Visible;
     }
 
     private void NavOverview_Click(object sender, RoutedEventArgs e) => SwitchTab(0);
@@ -387,7 +402,12 @@ public partial class MainWindow : FluentWindow
     private void AutostartToggle_Changed(object sender, RoutedEventArgs e)
     {
         if (_isInitializingUi) return;
-        AutostartService.SetEnabled(AutostartToggle.IsChecked == true);
+        bool enabled = AutostartToggle.IsChecked == true;
+        bool silent = AutostartSilentToggle.IsChecked == true;
+        AutostartSilentToggle.IsEnabled = enabled;
+        _settings.AutostartSilent = silent;
+        _settings.Save();
+        AutostartService.SetEnabled(enabled, silent);
     }
 
     private void BindPrev_Click(object sender, RoutedEventArgs e)

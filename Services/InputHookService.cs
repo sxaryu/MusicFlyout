@@ -72,10 +72,13 @@ public sealed class InputHookService : IDisposable
     private readonly Func<bool> _hasActiveSession;
     private readonly LowLevelKeyboardProc _proc;
     private IntPtr _hookId = IntPtr.Zero;
+    private Thread? _hookThread;
+    private uint _hookThreadId;
     private Action<int, int>? _captureCallback;
     private long _lastMediaActionTick;
     private int _lastMediaVk;
 
+    public volatile bool EnableKeyLogging;
     public bool IsHookInstalled => _hookId != IntPtr.Zero;
 
     public event EventHandler<MediaAction>? MediaActionTriggered;
@@ -93,7 +96,23 @@ public sealed class InputHookService : IDisposable
 
     public void Install()
     {
-        if (_hookId != IntPtr.Zero) return;
+        if (_hookThread != null) return;
+
+        using var ready = new ManualResetEventSlim(false);
+        _hookThread = new Thread(() => HookThreadMain(ready))
+        {
+            IsBackground = true,
+            Name = "MusicFlyout_KeyboardHook"
+        };
+        _hookThread.Start();
+        ready.Wait(TimeSpan.FromSeconds(2));
+    }
+
+    private void HookThreadMain(ManualResetEventSlim ready)
+    {
+        _hookThreadId = GetCurrentThreadId();
+        // Принудительно создаём очередь сообщений потока до сигнала ready, чтобы PostThreadMessage(WM_QUIT) не потерялся
+        PeekMessage(out _, IntPtr.Zero, 0, 0, PM_NOREMOVE);
 
         using var curProcess = Process.GetCurrentProcess();
         using var curModule = curProcess.MainModule;
@@ -103,11 +122,24 @@ public sealed class InputHookService : IDisposable
         if (_hookId == IntPtr.Zero)
         {
             int err = Marshal.GetLastWin32Error();
-            HookDiagnostic?.Invoke(this, $"Ошибка установки WH_KEYBOARD_LL: Win32={err}");
+            ready.Set();
+            _dispatcher.BeginInvoke(() => HookDiagnostic?.Invoke(this, $"Ошибка установки WH_KEYBOARD_LL: Win32={err}"));
+            return;
         }
-        else
+
+        ready.Set();
+        _dispatcher.BeginInvoke(() => HookDiagnostic?.Invoke(this, "Глобальный хук клавиатуры WH_KEYBOARD_LL активен (отдельный поток)"));
+
+        while (GetMessage(out var msg, IntPtr.Zero, 0, 0) > 0)
         {
-            HookDiagnostic?.Invoke(this, "Глобальный хук клавиатуры WH_KEYBOARD_LL активен");
+            TranslateMessage(ref msg);
+            DispatchMessage(ref msg);
+        }
+
+        if (_hookId != IntPtr.Zero)
+        {
+            UnhookWindowsHookEx(_hookId);
+            _hookId = IntPtr.Zero;
         }
     }
 
@@ -155,33 +187,62 @@ public sealed class InputHookService : IDisposable
         }
     }
 
+    internal static bool ShouldReadModifiers(
+        int vkCode,
+        bool hasCapture,
+        bool enableLogging,
+        bool enableCustomHotkeys,
+        int prevVk,
+        int playPauseVk,
+        int nextVk)
+    {
+        if (hasCapture || enableLogging) return true;
+        if (!enableCustomHotkeys) return false;
+        return vkCode == prevVk || vkCode == playPauseVk || vkCode == nextVk;
+    }
+
     private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
     {
         if (nCode >= 0 && (wParam == (IntPtr)WM_KEYDOWN || wParam == (IntPtr)WM_SYSKEYDOWN))
         {
-            var hookStruct = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
-            int vkCode = (int)hookStruct.vkCode;
-            int scanCode = (int)hookStruct.scanCode;
-            int modifiers = GetCurrentModifiers();
+            int vkCode = Marshal.ReadInt32(lParam);
+            var captureCb = _captureCallback;
+            bool logging = EnableKeyLogging;
+
+            int modifiers = 0;
+            if (ShouldReadModifiers(
+                    vkCode,
+                    captureCb != null && !IsModifierKey(vkCode),
+                    logging,
+                    _settings.EnableCustomHotkeys,
+                    _settings.PrevHotkeyVk,
+                    _settings.PlayPauseHotkeyVk,
+                    _settings.NextHotkeyVk))
+            {
+                modifiers = GetCurrentModifiers();
+            }
 
             // Режим захвата хоткея в настройках (игнорируем чистые клавиши-модификаторы)
-            if (_captureCallback != null && !IsModifierKey(vkCode))
+            if (captureCb != null && !IsModifierKey(vkCode))
             {
-                var cb = _captureCallback;
                 _captureCallback = null;
-                _dispatcher.BeginInvoke(() => cb(vkCode, modifiers));
+                _dispatcher.BeginInvoke(() => captureCb(vkCode, modifiers));
                 return (IntPtr)1;
             }
 
-            var log = new KeyEventLog
+            if (logging)
             {
-                VkCode = vkCode,
-                ScanCode = scanCode,
-                Modifiers = modifiers,
-                KeyName = FormatKeyName(vkCode),
-                Source = "WH_KEYBOARD_LL"
-            };
-            _dispatcher.BeginInvoke(() => KeyObserved?.Invoke(this, log));
+                int scanCode = Marshal.ReadInt32(lParam, 4);
+                var log = new KeyEventLog
+                {
+                    VkCode = vkCode,
+                    ScanCode = scanCode,
+                    Modifiers = modifiers,
+                    KeyName = FormatKeyName(vkCode),
+                    Source = "WH_KEYBOARD_LL"
+                };
+                _dispatcher.BeginInvoke(() => KeyObserved?.Invoke(this, log));
+            }
 
             // 1. Стандартные медиа-клавиши (VK_MEDIA_*)
             if (_settings.InterceptMediaKeys)
@@ -304,6 +365,21 @@ public sealed class InputHookService : IDisposable
 
     public void Dispose()
     {
+        var thread = _hookThread;
+        uint tid = _hookThreadId;
+        _hookThread = null;
+        _hookThreadId = 0;
+
+        if (tid != 0)
+        {
+            PostThreadMessage(tid, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
+        }
+
+        if (thread != null && thread.IsAlive)
+        {
+            thread.Join(500);
+        }
+
         if (_hookId != IntPtr.Zero)
         {
             UnhookWindowsHookEx(_hookId);
@@ -311,14 +387,19 @@ public sealed class InputHookService : IDisposable
         }
     }
 
+    private const uint WM_QUIT = 0x0012;
+    private const uint PM_NOREMOVE = 0x0000;
+
     [StructLayout(LayoutKind.Sequential)]
-    private struct KBDLLHOOKSTRUCT
+    private struct MSG
     {
-        public uint vkCode;
-        public uint scanCode;
-        public uint flags;
+        public IntPtr hwnd;
+        public uint message;
+        public IntPtr wParam;
+        public IntPtr lParam;
         public uint time;
-        public IntPtr dwExtraInfo;
+        public int ptX;
+        public int ptY;
     }
 
     private delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
@@ -335,6 +416,27 @@ public sealed class InputHookService : IDisposable
 
     [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
     private static extern IntPtr GetModuleHandle(string lpModuleName);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
+    private static extern int GetMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PeekMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax, uint wRemoveMsg);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool TranslateMessage(ref MSG lpMsg);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr DispatchMessage(ref MSG lpMsg);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PostThreadMessage(uint idThread, uint Msg, IntPtr wParam, IntPtr lParam);
 
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int vKey);

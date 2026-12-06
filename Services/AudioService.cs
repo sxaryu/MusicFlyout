@@ -4,8 +4,10 @@ namespace MusicFlyout.Services;
 
 public sealed class AudioService : IDisposable
 {
-    private readonly MMDeviceEnumerator _enumerator = new();
+    private readonly object _sync = new();
+    private MMDeviceEnumerator? _enumerator;
     private MMDevice? _device;
+    private bool _disposed;
 
     public int VolumePercent { get; private set; }
     public bool IsMuted { get; private set; }
@@ -14,13 +16,32 @@ public sealed class AudioService : IDisposable
 
     public AudioService()
     {
+        _ = Task.Run(InitDevice);
+    }
+
+    private void InitDevice()
+    {
         try
         {
-            _device = _enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
-            if (_device != null)
+            var enumerator = new MMDeviceEnumerator();
+            var device = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+
+            lock (_sync)
             {
-                ReadCurrent();
-                _device.AudioEndpointVolume.OnVolumeNotification += OnVolumeNotification;
+                if (_disposed)
+                {
+                    device?.Dispose();
+                    enumerator.Dispose();
+                    return;
+                }
+
+                _enumerator = enumerator;
+                _device = device;
+                if (_device != null)
+                {
+                    ReadCurrentLocked();
+                    _device.AudioEndpointVolume.OnVolumeNotification += OnVolumeNotification;
+                }
             }
         }
         catch
@@ -29,7 +50,7 @@ public sealed class AudioService : IDisposable
         }
     }
 
-    private void ReadCurrent()
+    private void ReadCurrentLocked()
     {
         if (_device == null) return;
         VolumePercent = (int)Math.Round(_device.AudioEndpointVolume.MasterVolumeLevelScalar * 100);
@@ -45,40 +66,56 @@ public sealed class AudioService : IDisposable
 
     public void SetVolume(int percent)
     {
-        if (_device == null) return;
-        var clamped = Math.Clamp(percent, 0, 100);
-        _device.AudioEndpointVolume.MasterVolumeLevelScalar = clamped / 100f;
-        VolumePercent = clamped;
+        lock (_sync)
+        {
+            if (_device == null || _disposed) return;
+            var clamped = Math.Clamp(percent, 0, 100);
+            _device.AudioEndpointVolume.MasterVolumeLevelScalar = clamped / 100f;
+            VolumePercent = clamped;
+        }
     }
 
     public void StepVolume(int deltaPercent)
     {
-        if (_device == null) return;
-        ReadCurrent();
-        if (deltaPercent > 0 && IsMuted)
+        lock (_sync)
         {
-            _device.AudioEndpointVolume.Mute = false;
-            IsMuted = false;
+            if (_device == null || _disposed) return;
+            ReadCurrentLocked();
+            if (deltaPercent > 0 && IsMuted)
+            {
+                _device.AudioEndpointVolume.Mute = false;
+                IsMuted = false;
+            }
+            int next = Math.Clamp(VolumePercent + deltaPercent, 0, 100);
+            _device.AudioEndpointVolume.MasterVolumeLevelScalar = next / 100f;
+            VolumePercent = next;
         }
-        int next = Math.Clamp(VolumePercent + deltaPercent, 0, 100);
-        // Выравниваем к чётному шагу как в Windows при переходе, если не у границ
-        SetVolume(next);
     }
 
     public void ToggleMute()
     {
-        if (_device == null) return;
-        _device.AudioEndpointVolume.Mute = !_device.AudioEndpointVolume.Mute;
-        IsMuted = _device.AudioEndpointVolume.Mute;
+        lock (_sync)
+        {
+            if (_device == null || _disposed) return;
+            _device.AudioEndpointVolume.Mute = !_device.AudioEndpointVolume.Mute;
+            IsMuted = _device.AudioEndpointVolume.Mute;
+        }
     }
 
     public void Dispose()
     {
-        if (_device != null)
+        lock (_sync)
         {
-            _device.AudioEndpointVolume.OnVolumeNotification -= OnVolumeNotification;
-            _device.Dispose();
+            if (_disposed) return;
+            _disposed = true;
+            if (_device != null)
+            {
+                _device.AudioEndpointVolume.OnVolumeNotification -= OnVolumeNotification;
+                _device.Dispose();
+                _device = null;
+            }
+            _enumerator?.Dispose();
+            _enumerator = null;
         }
-        _enumerator.Dispose();
     }
 }

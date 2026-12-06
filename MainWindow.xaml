@@ -185,6 +185,8 @@
                                                  Margin="0,0,0,8" Checked="SettingsToggle_Changed" Unchecked="SettingsToggle_Changed" />
                                 <ui:ToggleSwitch x:Name="AutostartToggle" Content="Запускать вместе с Windows"
                                                  Margin="0,0,0,8" Checked="AutostartToggle_Changed" Unchecked="AutostartToggle_Changed" />
+                                <ui:ToggleSwitch x:Name="AutostartSilentToggle" Content="Автозапуск в тихом режиме (сразу в трей)"
+                                                 Margin="24,0,0,8" Checked="AutostartToggle_Changed" Unchecked="AutostartToggle_Changed" />
                                 <ui:ToggleSwitch x:Name="SuppressOsdToggle" Content="Скрывать системный оверлей громкости Windows"
                                                  Margin="0,0,0,8" Checked="SettingsToggle_Changed" Unchecked="SettingsToggle_Changed" />
                                 <ui:ToggleSwitch x:Name="CoverAccentToggle" Content="Акцентный цвет из обложки трека"

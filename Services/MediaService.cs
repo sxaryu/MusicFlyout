@@ -54,21 +54,21 @@ public sealed class MediaService : IDisposable
     public MediaService(AppSettings settings)
     {
         _settings = settings;
-        _ = InitManagerAsync();
+        _ = Task.Run(InitManagerAsync);
     }
 
     private async Task InitManagerAsync()
     {
         try
         {
-            _manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+            _manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask().ConfigureAwait(false);
             if (_disposed) return;
 
             _manager.SessionsChanged += Manager_SessionsChanged;
             _manager.CurrentSessionChanged += Manager_CurrentSessionChanged;
 
             SyncSessions();
-            await RefreshCurrentSessionAsync(triggerTrackEvent: false);
+            await RefreshCurrentSessionAsync(triggerTrackEvent: false).ConfigureAwait(false);
             SessionsUpdated?.Invoke(this, EventArgs.Empty);
         }
         catch (Exception ex)
@@ -91,9 +91,9 @@ public sealed class MediaService : IDisposable
 
     private async Task RefreshAfterDelayAsync(bool triggerTrackEvent)
     {
-        await Task.Delay(120);
+        await Task.Delay(120).ConfigureAwait(false);
         if (_disposed) return;
-        await RefreshCurrentSessionAsync(triggerTrackEvent);
+        await RefreshCurrentSessionAsync(triggerTrackEvent).ConfigureAwait(false);
         SessionsUpdated?.Invoke(this, EventArgs.Empty);
     }
 
@@ -240,7 +240,7 @@ public sealed class MediaService : IDisposable
             var timeline = session.GetTimelineProperties();
             ApplyTimeline(timeline);
 
-            var props = await session.TryGetMediaPropertiesAsync();
+            var props = await session.TryGetMediaPropertiesAsync().AsTask().ConfigureAwait(false);
             if (props == null) return;
 
             var id = session.SourceAppUserModelId ?? "Unknown";
@@ -256,15 +256,16 @@ public sealed class MediaService : IDisposable
             {
                 try
                 {
-                    using var stream = await props.Thumbnail.OpenReadAsync();
+                    using var stream = await props.Thumbnail.OpenReadAsync().AsTask().ConfigureAwait(false);
                     using var netStream = stream.AsStreamForRead();
-                    var ms = new MemoryStream();
-                    await netStream.CopyToAsync(ms);
+                    using var ms = new MemoryStream();
+                    await netStream.CopyToAsync(ms).ConfigureAwait(false);
                     ms.Position = 0;
 
                     var bitmap = new BitmapImage();
                     bitmap.BeginInit();
                     bitmap.CacheOption = BitmapCacheOption.OnLoad;
+                    bitmap.DecodePixelWidth = 192;
                     bitmap.StreamSource = ms;
                     bitmap.EndInit();
                     bitmap.Freeze();
@@ -538,7 +539,7 @@ public sealed class MediaService : IDisposable
         }
     }
 
-    private static string FormatSourceName(string id)
+    internal static string FormatSourceName(string id)
     {
         if (IsYandexMusicSession(id))
         {
